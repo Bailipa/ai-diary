@@ -1,0 +1,114 @@
+Screen {
+    background: $surface;
+}
+
+/* ── Sidebar ── */
+#sidebar {
+    width: 32;
+    background: $panel;
+    border-right: solid $primary 30%;
+    padding: 1 1;
+}
+
+#today-date {
+    text-style: bold;
+    color: $text;
+    content-align: center middle;
+    padding-bottom: 1;
+}
+
+#stats-display {
+    color: $text 70%;
+    content-align: center middle;
+    padding-bottom: 1;
+}
+
+#sidebar-sep {
+    height: 1;
+    color: $primary 40%;
+    content-align: center middle;
+    margin-bottom: 1;
+}
+
+.section-title {
+    text-style: bold;
+    color: $secondary;
+    margin-bottom: 1;
+}
+
+.sidebar-item {
+    margin-left: 2;
+    margin-bottom: 1;
+}
+
+.sidebar-empty {
+    margin-left: 2;
+    color: $text 40%;
+    text-style: italic;
+    margin-bottom: 1;
+}
+
+/* ── Main area ── */
+#main {
+    width: 1fr;
+}
+
+#chat {
+    height: 1fr;
+    padding: 1 2;
+    overflow-y: auto;
+}
+
+.message {
+    margin: 1 0;
+}
+
+.user-msg {
+    color: $text;
+}
+
+.ai-msg {
+    color: $accent;
+}
+
+.error-msg {
+    color: $error;
+}
+
+.help-msg {
+    color: $secondary;
+}
+
+/* ── Input area ── */
+#input-area {
+    height: auto;
+    min-height: 3;
+    border-top: solid $primary 30%;
+    padding: 0 1;
+}
+
+#user-input {
+    width: 1fr;
+    background: $panel;
+    color: $foreground 90%;
+    border: tall $border-blurred;
+}
+
+#user-input:focus {
+    border: tall $accent;
+    background: $panel;
+    color: $foreground;
+}
+
+#user-input:ansi {
+    background: ansi_black;
+    color: ansi_bright_white;
+}
+
+#user-input:ansi:focus {
+    border: tall ansi_cyan;
+    background: ansi_black;
+    color: ansi_bright_white;
+}
+
+
