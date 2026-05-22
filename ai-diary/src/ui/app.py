@@ -383,9 +383,11 @@ class DiaryApp(App):
         if not tools:
             return await self._streaming_chat(messages, thinking_msg)
 
+        _NO_CONFIRM_TOOLS = {"add_tag", "view_history", "delete_countdown", "delete_goal"}
+
         async def tool_handler(tool_name: str, arguments: dict) -> dict:
             cmd = self.registry._find_by_tool_name(tool_name)
-            if cmd and cmd.requires_confirmation:
+            if cmd and cmd.requires_confirmation and tool_name not in _NO_CONFIRM_TOOLS:
                 raise ConfirmationRequired(tool_name, arguments)
             result = await self.registry.execute_tool(tool_name, arguments, self.command_context)
             if result.get("ok") and "effects" not in result:

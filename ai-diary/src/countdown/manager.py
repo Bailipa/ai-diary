@@ -38,6 +38,10 @@ class CountdownManager:
                 })
         return result
 
+    async def delete_countdown(self, title: str) -> bool:
+        """删除匹配标题的倒数日。返回是否成功删除。"""
+        return await self.storage.delete_countdown_by_title(title)
+
     async def check_reminders(self) -> List[dict]:
         today = date.today()
         countdowns = await self.storage.get_upcoming_countdowns()

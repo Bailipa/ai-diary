@@ -54,13 +54,24 @@ class Command:
     每个命令处理一个 /command。
     - execute(): 用户输入路径（文本参数）
     - execute_tool(): AI工具调用路径（JSON参数）
-    - tool_schema: None 表示非AI可调用；设置后自动暴露给LLM
+    - tool_schema: 单个工具定义（向后兼容）；子类可设置 _extra_tool_schemas 暴露多个
+    - requires_confirmation: 是否需要用户确认
     """
 
     name: str
     brief: str
     tool_schema: dict | None = None
     requires_confirmation: bool = False
+
+    def get_tool_schemas(self) -> list[dict]:
+        """获取所有AI可调用工具定义。含 tool_schema + _extra_tool_schemas。"""
+        schemas = []
+        if self.tool_schema:
+            schemas.append(self.tool_schema)
+        extra = getattr(self, '_extra_tool_schemas', None)
+        if extra:
+            schemas.extend(extra)
+        return schemas
 
     async def execute(self, args: str, ctx: "CommandContext") -> CommandResult:
         """执行用户输入的命令。args 为命令名之后的所有内容。"""

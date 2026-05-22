@@ -324,6 +324,26 @@ class SQLiteStorage:
             await db.execute("UPDATE goals SET progress = ?, updated_at = ? WHERE id = ?", (progress, now, goal_id))
             await db.commit()
 
+    async def delete_goal_by_title(self, title: str) -> bool:
+        """删除匹配标题的活跃目标（LIKE 模糊搜索）。"""
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "DELETE FROM goals WHERE status = 'active' AND title LIKE ?",
+                (f"%{title}%",)
+            )
+            await db.commit()
+            return cursor.rowcount > 0
+
+    async def delete_countdown_by_title(self, title: str) -> bool:
+        """删除匹配标题的倒数日（LIKE 模糊搜索）。"""
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "DELETE FROM countdowns WHERE status = 'upcoming' AND title LIKE ?",
+                (f"%{title}%",)
+            )
+            await db.commit()
+            return cursor.rowcount > 0
+
     async def add_countdown(self, countdown: dict) -> str:
         cd_id = str(uuid.uuid4())
         async with aiosqlite.connect(self.db_path) as db:

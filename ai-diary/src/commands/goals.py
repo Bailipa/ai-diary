@@ -26,7 +26,7 @@ def _parse_goal_title(args: str) -> tuple[str, str]:
 
 class GoalAddCommand(Command):
     name = "goal"
-    brief = "添加目标（/goal add [yearly|monthly|habit|okr] <标题>）"
+    brief = "添加/删除目标（/goal add [type] <标题> | /goal delete <标题>）"
     requires_confirmation = True
     tool_schema = {
         "type": "function",
@@ -48,10 +48,39 @@ class GoalAddCommand(Command):
             },
         },
     }
+    _extra_tool_schemas = [{
+        "type": "function",
+        "function": {
+            "name": "delete_goal",
+            "description": "删除一个目标。用户明确说删除/移除某个目标时调用此工具。不追问确认，不输出解释文字。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "要删除的目标标题关键词"},
+                },
+                "required": ["title"],
+            },
+        },
+    }]
 
     async def execute(self, args: str, ctx: CommandContext) -> CommandResult:
+        if args.startswith("delete"):
+            sub_args = args[6:].strip()
+            if not sub_args:
+                return CommandResult.ok("系统: 用法 /goal delete <标题>")
+            try:
+                ok = await ctx.goal_manager.delete_goal(sub_args)
+                if ok:
+                    return CommandResult.ok(
+                        f"系统: ✅ 已删除目标 '{sub_args}'",
+                        effects=["update_sidebar"],
+                    )
+                return CommandResult.ok(f"系统: 未找到匹配的目标 '{sub_args}'")
+            except Exception as e:
+                return CommandResult.fail(str(e), f"系统: 删除失败 - {e}")
+
         if not args.startswith("add"):
-            return CommandResult.ok("系统: 用法 /goal add [yearly|monthly|habit|okr] <标题>")
+            return CommandResult.ok("系统: 用法:\n  /goal add [yearly|monthly|habit|okr] <标题>\n  /goal delete <标题>")
 
         goal_type, title = _parse_goal_title(args)
         if not title:
@@ -68,6 +97,12 @@ class GoalAddCommand(Command):
         )
 
     async def execute_tool(self, arguments: dict, ctx: CommandContext) -> dict:
+        # Determine which tool was called by checking arguments shape
+        if "goal_type" not in arguments or "title" in arguments and len(arguments) == 1:
+            return await self._execute_delete_tool(arguments, ctx)
+        return await self._execute_add_tool(arguments, ctx)
+
+    async def _execute_add_tool(self, arguments: dict, ctx: CommandContext) -> dict:
         title = arguments.get("title", "").strip()
         goal_type = arguments.get("goal_type", "yearly")
         description = arguments.get("description", "")
@@ -84,6 +119,18 @@ class GoalAddCommand(Command):
                 "goal_type": goal_type,
                 "label": label,
             }
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def _execute_delete_tool(self, arguments: dict, ctx: CommandContext) -> dict:
+        title = arguments.get("title", "").strip()
+        if not title:
+            return {"ok": False, "error": "缺少要删除的标题"}
+        try:
+            ok = await ctx.goal_manager.delete_goal(title)
+            if ok:
+                return {"ok": True, "deleted": title}
+            return {"ok": False, "error": f"未找到 '{title}'"}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 

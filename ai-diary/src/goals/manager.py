@@ -27,6 +27,10 @@ class GoalManager:
     async def update_progress(self, goal_id: str, progress: int):
         await self.storage.update_goal_progress(goal_id, progress)
 
+    async def delete_goal(self, title: str) -> bool:
+        """删除匹配标题的目标。返回是否成功删除。"""
+        return await self.storage.delete_goal_by_title(title)
+
     async def get_active_goals_for_ai(self) -> List[dict]:
         goals = await self.storage.get_goals(status="active")
         result = []

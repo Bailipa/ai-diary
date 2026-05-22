@@ -2,6 +2,7 @@
 import logging
 from pathlib import Path
 from mem0 import Memory
+import httpx
 
 logger = logging.getLogger("ai_diary.memory")
 
@@ -19,6 +20,31 @@ class MemoryService:
         self._memory = None
         self._ready = False
 
+    async def _probe_embedder(self, base_url: str, api_key: str) -> bool:
+        """Test if the embeddings endpoint is reachable."""
+        try:
+            url = base_url.rstrip("/") + "/embeddings"
+            async with httpx.AsyncClient() as client:
+                resp = await client.post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={"model": "text-embedding-3-small", "input": "test"},
+                    timeout=httpx.Timeout(10.0, connect=5.0),
+                )
+                if resp.status_code == 404:
+                    logger.warning("Embeddings endpoint not found at %s — provider may not support it", url)
+                    return False
+                if resp.status_code >= 400:
+                    logger.warning("Embeddings endpoint returned %s at %s", resp.status_code, url)
+                    return False
+                return True
+        except Exception as e:
+            logger.debug("Embedder probe failed: %s", e)
+            return False
+
     async def init(self):
         providers = await self._llm_pool.get_active_providers()
         if not providers:
@@ -31,6 +57,16 @@ class MemoryService:
 
         qdrant_path = self._data_dir / "qdrant"
         qdrant_path.mkdir(parents=True, exist_ok=True)
+
+        embedder_available = await self._probe_embedder(base_url, api_key)
+        if not embedder_available:
+            logger.warning(
+                "Memory service disabled: current provider (%s) doesn't support embeddings. "
+                "Mem0 memory will not be available.",
+                p.get("name", "unknown"),
+            )
+            self._ready = False
+            return
 
         config = {
             "vector_store": {

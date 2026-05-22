@@ -23,8 +23,9 @@ class CommandRegistry:
     def _find_by_tool_name(self, tool_name: str) -> Optional[Command]:
         """根据工具函数名查找命令。"""
         for cmd in self._commands.values():
-            if cmd.tool_schema and cmd.tool_schema.get("function", {}).get("name") == tool_name:
-                return cmd
+            for schema in cmd.get_tool_schemas():
+                if schema.get("function", {}).get("name") == tool_name:
+                    return cmd
         return None
 
     @staticmethod
@@ -49,8 +50,7 @@ class CommandRegistry:
         """生成所有AI可调用工具的 OpenAI function definitions。"""
         schemas = []
         for cmd in self._commands.values():
-            if cmd.tool_schema:
-                schemas.append(cmd.tool_schema)
+            schemas.extend(cmd.get_tool_schemas())
         return schemas
 
     async def execute_tool(self, tool_name: str, arguments: dict, ctx: CommandContext) -> dict:
