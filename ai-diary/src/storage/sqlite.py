@@ -334,6 +334,16 @@ class SQLiteStorage:
             await db.commit()
             return cursor.rowcount > 0
 
+    async def get_goal_by_title(self, title: str) -> Optional[dict]:
+        """按标题查找活跃目标。"""
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "SELECT * FROM goals WHERE status = 'active' AND title LIKE ? ORDER BY created_at DESC LIMIT 1",
+                (f"%{title}%",)
+            )
+            row = await cursor.fetchone()
+        return self._row_to_goal(row) if row else None
+
     async def delete_countdown_by_title(self, title: str) -> bool:
         """删除匹配标题的倒数日（LIKE 模糊搜索）。"""
         async with aiosqlite.connect(self.db_path) as db:

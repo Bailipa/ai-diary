@@ -383,7 +383,7 @@ class DiaryApp(App):
         if not tools:
             return await self._streaming_chat(messages, thinking_msg)
 
-        _NO_CONFIRM_TOOLS = {"add_tag", "view_history", "delete_countdown", "delete_goal"}
+        _NO_CONFIRM_TOOLS = {"add_tag", "view_history", "delete_countdown", "delete_goal", "update_goal_progress"}
 
         async def tool_handler(tool_name: str, arguments: dict) -> dict:
             cmd = self.registry._find_by_tool_name(tool_name)
@@ -450,6 +450,9 @@ class DiaryApp(App):
             "add_goal": f"想要添加目标 '{arguments.get('title', '')}'",
             "add_countdown": f"想要添加倒数日 '{arguments.get('title', '')}'（{arguments.get('target_date', '')}）",
             "add_tag": f"想要添加标签 '{arguments.get('tag', '')}'",
+            "delete_countdown": f"想要删除倒数日 '{arguments.get('title', '')}'",
+            "delete_goal": f"想要删除目标 '{arguments.get('title', '')}'",
+            "update_goal_progress": f"想要更新目标 '{arguments.get('title', '')}' 进度至 {arguments.get('progress', '')}%",
         }
         return descriptions.get(tool_name, f"想要执行 {tool_name}")
 
