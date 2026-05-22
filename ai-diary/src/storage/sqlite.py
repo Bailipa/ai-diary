@@ -544,6 +544,14 @@ class SQLiteStorage:
             """)
             await db.commit()
 
+    async def abandon_session(self, session_id: str):
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                "UPDATE sessions SET status = 'abandoned' WHERE id = ?",
+                (session_id,),
+            )
+            await db.commit()
+
     async def get_writing_stats(self) -> dict:
         async with aiosqlite.connect(self.db_path) as db:
             today = datetime.now().strftime("%Y-%m")

@@ -19,13 +19,19 @@ class SessionService:
         await self.storage.abandon_empty_sessions()
         existing = await self.storage.get_active_session()
         if existing and existing.get("messages"):
-            self.session_manager.current_session_id = existing["id"]
-            return {
-                "action": "restore",
-                "session_id": existing["id"],
-                "messages": existing["messages"],
-                "msg_count": len(existing["messages"]),
-            }
+            has_assistant = any(
+                m.get("role") == "assistant" for m in existing["messages"]
+            )
+            if not has_assistant:
+                await self.storage.abandon_session(existing["id"])
+            else:
+                self.session_manager.current_session_id = existing["id"]
+                return {
+                    "action": "restore",
+                    "session_id": existing["id"],
+                    "messages": existing["messages"],
+                    "msg_count": len(existing["messages"]),
+                }
         session_id = await self.session_manager.create_session()
         return {
             "action": "create",
