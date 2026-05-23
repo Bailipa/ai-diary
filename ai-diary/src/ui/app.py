@@ -15,6 +15,7 @@ from ..services.archive import ArchiveService
 from ..services.context import ContextService
 from ..services.doctor import DoctorService
 from ..services.memory import MemoryService
+from ..services.search import WebSearchService
 
 from ..llm.pool import ConfirmationRequired
 from ..commands import CommandRegistry, CommandContext
@@ -30,6 +31,7 @@ from ..commands.edit import EditCommand
 from ..commands.memory import MemoryCommand
 from ..commands.search import SearchCommand
 from ..commands.timeschedule import TimeScheduleCommand
+from ..commands.websearch import WebSearchCommand
 
 logger = logging.getLogger("ai_diary")
 
@@ -69,6 +71,8 @@ class DiaryApp(App):
         self.command_context = None
         self._pending_confirm = None
         self._pending_confirm_msg = None
+        self.web_search_service = None
+        self.log_buffer = []
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -88,6 +92,9 @@ class DiaryApp(App):
                     yield Static("欢迎使用AI日记！输入内容开始对话...", id="welcome")
                 with Horizontal(id="input-area"):
                     yield Input(placeholder="输入内容...", id="user-input")
+            with Vertical(id="sidebar-right"):
+                yield Static("🔧 工具日志", classes="section-title")
+                yield Static("", id="tool-log", classes="sidebar-empty")
         yield Footer()
 
     async def on_mount(self):
@@ -152,6 +159,9 @@ class DiaryApp(App):
         self.session_service = SessionService(self.session_manager, self.storage)
         self.archive_service = ArchiveService(self.archive_manager)
         self.memory_service = MemoryService(self.llm_pool, str(get_data_dir()))
+        self.web_search_service = WebSearchService(
+            self.config.get("search", {}).get("tavily_api_key", "")
+        )
         self.context_service = ContextService(
             self.goal_manager, self.countdown_manager, self.storage,
             memory_service=self.memory_service,
@@ -181,6 +191,7 @@ class DiaryApp(App):
             MemoryCommand(),
             SearchCommand(),
             TimeScheduleCommand(),
+            WebSearchCommand(),
         ])
 
         self.command_context = CommandContext(
@@ -197,6 +208,7 @@ class DiaryApp(App):
             memory_service=self.memory_service,
             registry=self.registry,
             time_schedule_manager=self.time_schedule_manager,
+            web_search_service=self.web_search_service,
         )
 
         await self._init_session()
@@ -397,19 +409,21 @@ class DiaryApp(App):
         messages = self.prompt_engine.build_messages(user_input, history[:-1], context)
         tools = self.registry.get_tool_schemas()
 
-        _NO_CONFIRM_TOOLS = {"add_tag", "view_history", "delete_countdown", "delete_goal", "update_goal_progress", "upsert_timeslot", "clear_timeslot", "add_provider"}
+        _NO_CONFIRM_TOOLS = {"add_tag", "view_history", "delete_countdown", "delete_goal", "update_goal_progress", "upsert_timeslot", "clear_timeslot", "add_provider", "web_search"}
 
         async def tool_handler(tool_name: str, arguments: dict) -> dict:
             cmd = self.registry._find_by_tool_name(tool_name)
             if cmd and cmd.requires_confirmation and tool_name not in _NO_CONFIRM_TOOLS:
                 raise ConfirmationRequired(tool_name, arguments)
             result = await self.registry.execute_tool(tool_name, arguments, self.command_context)
+            info = self._describe_tool_short(tool_name)
+            if result.get("ok") and tool_name == "web_search":
+                self._log_tool("🔍", f"搜索完成 → {result.get('count', '?')}条")
             if result.get("ok") and "effects" not in result:
                 await self._update_sidebar()
             return result
 
         accumulated = []
-        last_tool = None
 
         try:
             async for event in self.llm_pool.stream_chat_with_tool_loop(
@@ -419,10 +433,18 @@ class DiaryApp(App):
                     accumulated.append(event["content"])
                     if thinking_msg:
                         thinking_msg.update(f"AI: {''.join(accumulated)}")
+                elif event["type"] == "thinking":
+                    self._log_tool("💭", f"思考: {event['content'][:50]}")
                 elif event["type"] == "tool":
-                    last_tool = event["name"]
+                    info = self._describe_tool_short(event["name"])
+                    desc = f"调用 {info}"
+                    if event["name"] == "web_search":
+                        desc = f"搜索 \"{event.get('args', {}).get('query', '')}\""
+                    elif event["name"] == "upsert_timeslot":
+                        desc = f"记录 {event.get('args', {}).get('activity', '')}"
+                    self._log_tool("🔧", desc)
                     if thinking_msg:
-                        thinking_msg.update(f"AI: 正在{self._describe_tool_short(event['name'])}...")
+                        thinking_msg.update(f"AI: 正在{info}...")
         except ConfirmationRequired:
             raise
 
@@ -440,7 +462,24 @@ class DiaryApp(App):
             "upsert_timeslot": "记录时间表",
             "clear_timeslot": "清除时间块",
             "view_history": "查看历史",
+            "add_provider": "配置Provider",
+            "web_search": "搜索网页",
         }.get(tool_name, "执行操作")
+
+    def _log_tool(self, icon: str, text: str):
+        from datetime import datetime
+        now = datetime.now().strftime("%H:%M")
+        self.log_buffer.append({"time": now, "icon": icon, "text": text})
+        if len(self.log_buffer) > 12:
+            self.log_buffer = self.log_buffer[-12:]
+        try:
+            widget = self.query_one("#tool-log")
+            if widget:
+                lines = [f"{entry['time']} {entry['icon']} {entry['text']}" for entry in self.log_buffer]
+                widget.set_class(False, "sidebar-empty")
+                widget.update("\n".join(lines))
+        except Exception:
+            pass
 
     async def _handle_confirmation(self, user_input: str):
         chat = self.query_one("#chat")

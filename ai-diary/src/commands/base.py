@@ -101,3 +101,4 @@ class CommandContext:
     doctor_service: Any = None
     memory_service: Any = None
     time_schedule_manager: Any = None
+    web_search_service: Any = None

@@ -463,6 +463,10 @@ class LlmPool:
                     if content:
                         yield {"type": "text", "content": content}
 
+                    reasoning = delta.get("reasoning_content")
+                    if reasoning:
+                        yield {"type": "thinking", "content": reasoning}
+
                     raw_tcs = delta.get("tool_calls") or []
                     for tc in raw_tcs:
                         idx = tc.get("index", 0)

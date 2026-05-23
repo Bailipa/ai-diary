@@ -10,6 +10,21 @@ Screen {
     padding: 1 1;
 }
 
+/* ── Right sidebar ── */
+#sidebar-right {
+    width: 30;
+    background: $panel;
+    border-left: solid $primary 30%;
+    padding: 1 1;
+    overflow-y: auto;
+}
+
+#tool-log {
+    margin-left: 0;
+    color: $text 60%;
+    margin-bottom: 0;
+}
+
 #today-date {
     text-style: bold;
     color: $text;
