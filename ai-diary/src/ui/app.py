@@ -29,6 +29,7 @@ from ..commands.doctor import DoctorCommand
 from ..commands.edit import EditCommand
 from ..commands.memory import MemoryCommand
 from ..commands.search import SearchCommand
+from ..commands.timeschedule import TimeScheduleCommand
 
 logger = logging.getLogger("ai_diary")
 
@@ -80,6 +81,8 @@ class DiaryApp(App):
                 yield Static("暂无倒数日", id="countdowns-list", classes="sidebar-empty")
                 yield Static("目标", classes="section-title")
                 yield Static("暂无目标", id="goals-list", classes="sidebar-empty")
+                yield Static("🕐 时间表", classes="section-title")
+                yield Static("暂无时间记录", id="timeslot-display", classes="sidebar-empty")
             with Vertical(id="main"):
                 with Vertical(id="chat"):
                     yield Static("欢迎使用AI日记！输入内容开始对话...", id="welcome")
@@ -116,6 +119,7 @@ class DiaryApp(App):
         from ..countdown.manager import CountdownManager
         from ..tags.manager import TagManager
         from ..archive.manager import ArchiveManager
+        from ..time_schedule import TimeScheduleManager
 
         self.config = load_config()
 
@@ -141,6 +145,7 @@ class DiaryApp(App):
         self.archive_manager = ArchiveManager(
             self.llm_pool, self.storage, txt_archiver, self.prompt_engine
         )
+        self.time_schedule_manager = TimeScheduleManager(self.storage)
 
         self.provider_service = ProviderService(self.storage, self.llm_pool)
 
@@ -175,6 +180,7 @@ class DiaryApp(App):
             EditCommand(),
             MemoryCommand(),
             SearchCommand(),
+            TimeScheduleCommand(),
         ])
 
         self.command_context = CommandContext(
@@ -190,6 +196,7 @@ class DiaryApp(App):
             doctor_service=self.doctor_service,
             memory_service=self.memory_service,
             registry=self.registry,
+            time_schedule_manager=self.time_schedule_manager,
         )
 
         await self._init_session()
@@ -284,6 +291,18 @@ class DiaryApp(App):
         else:
             goal_widget.set_class(True, "sidebar-empty")
             goal_widget.update("暂无目标")
+
+        try:
+            slots = await self.time_schedule_manager.list_today()
+        except Exception:
+            slots = []
+        ts_widget = self.query_one("#timeslot-display")
+        if slots:
+            ts_widget.set_class(False, "sidebar-empty")
+            ts_widget.update(self.time_schedule_manager.format_sidebar(slots))
+        else:
+            ts_widget.set_class(True, "sidebar-empty")
+            ts_widget.update("暂无时间记录")
 
     async def _periodic_refresh(self):
         while True:
@@ -382,7 +401,7 @@ class DiaryApp(App):
         if not tools:
             return await self._streaming_chat(messages, thinking_msg)
 
-        _NO_CONFIRM_TOOLS = {"add_tag", "view_history", "delete_countdown", "delete_goal", "update_goal_progress"}
+        _NO_CONFIRM_TOOLS = {"add_tag", "view_history", "delete_countdown", "delete_goal", "update_goal_progress", "upsert_timeslot", "clear_timeslot"}
 
         async def tool_handler(tool_name: str, arguments: dict) -> dict:
             cmd = self.registry._find_by_tool_name(tool_name)

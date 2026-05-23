@@ -32,7 +32,12 @@ class PromptEngine:
         sections = []
 
         if context.get("today"):
-            sections.append(f"当前日期：{context.get('today')}")
+            sections.append(f"当前日期时间：{context.get('today')}")
+
+        timeslots = context.get("today_timeslots", [])
+        if timeslots:
+            lines = [f"- {t['start_time']}-{t['end_time']} {t['activity']}" for t in timeslots]
+            sections.append("## 今日已记录的时间\n" + "\n".join(lines))
 
         summaries = context.get("recent_summaries", [])
         if summaries:

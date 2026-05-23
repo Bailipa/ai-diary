@@ -20,6 +20,7 @@ class ContextService:
         upcoming = []
         recent_summaries = []
         memories = []
+        timeslots = []
 
         try:
             active_goals = await self.goal_manager.get_active_goals_for_ai()
@@ -38,11 +39,17 @@ class ContextService:
                 memories = await self.memory_service.recall(user_input, top_k=3)
             except Exception:
                 pass
+        try:
+            today = datetime.now().strftime("%Y-%m-%d")
+            timeslots = await self.storage.get_today_timeslots(today)
+        except Exception:
+            pass
 
         return {
-            "today": datetime.now().strftime("%Y-%m-%d %A"),
+            "today": datetime.now().strftime("%Y-%m-%d %H:%M %A"),
             "recent_summaries": recent_summaries,
             "memories": memories,
             "active_goals": active_goals[:5],
             "upcoming_countdowns": upcoming[:3],
+            "today_timeslots": timeslots,
         }

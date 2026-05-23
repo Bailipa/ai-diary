@@ -100,3 +100,4 @@ class CommandContext:
     registry: "CommandRegistry"
     doctor_service: Any = None
     memory_service: Any = None
+    time_schedule_manager: Any = None

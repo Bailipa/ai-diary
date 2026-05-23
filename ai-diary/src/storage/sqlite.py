@@ -95,6 +95,17 @@ class SQLiteStorage:
                 )
             """)
             await db.execute("""
+                CREATE TABLE IF NOT EXISTS timeslots (
+                    id TEXT PRIMARY KEY,
+                    date TEXT NOT NULL,
+                    start_time TEXT NOT NULL,
+                    end_time TEXT NOT NULL,
+                    activity TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            await db.execute("""
                 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                     session_id, role, content, created_date,
                     tokenize='unicode61'
@@ -551,6 +562,45 @@ class SQLiteStorage:
                 (session_id,),
             )
             await db.commit()
+
+    async def upsert_timeslot(self, date: str, start_time: str, end_time: str, activity: str):
+        now = datetime.now().isoformat()
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "SELECT id FROM timeslots WHERE date = ? AND start_time = ?",
+                (date, start_time),
+            )
+            row = await cursor.fetchone()
+            if row:
+                await db.execute(
+                    "UPDATE timeslots SET end_time = ?, activity = ?, updated_at = ? WHERE id = ?",
+                    (end_time, activity, now, row[0]),
+                )
+            else:
+                slot_id = str(uuid.uuid4())
+                await db.execute(
+                    "INSERT INTO timeslots (id, date, start_time, end_time, activity, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (slot_id, date, start_time, end_time, activity, now, now),
+                )
+            await db.commit()
+
+    async def clear_timeslot(self, date: str, start_time: str, end_time: str) -> bool:
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "DELETE FROM timeslots WHERE date = ? AND start_time = ? AND end_time = ?",
+                (date, start_time, end_time),
+            )
+            await db.commit()
+            return cursor.rowcount > 0
+
+    async def get_today_timeslots(self, date: str) -> list[dict]:
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "SELECT start_time, end_time, activity FROM timeslots WHERE date = ? ORDER BY start_time",
+                (date,),
+            )
+            rows = await cursor.fetchall()
+        return [{"start_time": r[0], "end_time": r[1], "activity": r[2]} for r in rows]
 
     async def get_writing_stats(self) -> dict:
         async with aiosqlite.connect(self.db_path) as db:
