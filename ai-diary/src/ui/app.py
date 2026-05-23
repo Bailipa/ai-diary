@@ -362,12 +362,11 @@ class DiaryApp(App):
         await chat.mount(user_msg)
         await self.session_manager.add_message("user", user_input)
 
-        thinking_msg = Static("AI思考中...", classes="message ai-msg")
+        thinking_msg = Static("AI: ", classes="message ai-msg")
         await chat.mount(thinking_msg)
 
         try:
             response = await self._chat_with_tools(user_input, thinking_msg)
-            thinking_msg.update(f"AI: {response}")
             await self.session_manager.add_message("assistant", response)
 
             await self._update_sidebar()
@@ -398,9 +397,6 @@ class DiaryApp(App):
         messages = self.prompt_engine.build_messages(user_input, history[:-1], context)
         tools = self.registry.get_tool_schemas()
 
-        if not tools:
-            return await self._streaming_chat(messages, thinking_msg)
-
         _NO_CONFIRM_TOOLS = {"add_tag", "view_history", "delete_countdown", "delete_goal", "update_goal_progress", "upsert_timeslot", "clear_timeslot"}
 
         async def tool_handler(tool_name: str, arguments: dict) -> dict:
@@ -412,21 +408,39 @@ class DiaryApp(App):
                 await self._update_sidebar()
             return result
 
-        return await self.llm_pool.chat_with_tool_loop(messages, tools, tool_handler)
-
-    async def _streaming_chat(self, messages: list[dict], thinking_msg: Static = None) -> str:
-        """Stream chat fallback when no tools are registered. Updates widget in place."""
         accumulated = []
+        last_tool = None
 
         try:
-            async for chunk in self.llm_pool.stream_chat(messages):
-                accumulated.append(chunk)
-                text = "".join(accumulated)
-                if thinking_msg:
-                    thinking_msg.update(f"AI: {text}")
-        except Exception:
+            async for event in self.llm_pool.stream_chat_with_tool_loop(
+                messages, tools, tool_handler
+            ):
+                if event["type"] == "text":
+                    accumulated.append(event["content"])
+                    if thinking_msg:
+                        thinking_msg.update(f"AI: {''.join(accumulated)}")
+                elif event["type"] == "tool":
+                    last_tool = event["name"]
+                    if thinking_msg:
+                        thinking_msg.update(f"AI: 正在{self._describe_tool_short(event['name'])}...")
+        except ConfirmationRequired:
             raise
+
         return "".join(accumulated)
+
+    @staticmethod
+    def _describe_tool_short(tool_name: str) -> str:
+        return {
+            "add_goal": "添加目标",
+            "add_countdown": "添加倒数日",
+            "add_tag": "添加标签",
+            "delete_countdown": "删除倒数日",
+            "delete_goal": "删除目标",
+            "update_goal_progress": "更新目标进度",
+            "upsert_timeslot": "记录时间表",
+            "clear_timeslot": "清除时间块",
+            "view_history": "查看历史",
+        }.get(tool_name, "执行操作")
 
     async def _handle_confirmation(self, user_input: str):
         chat = self.query_one("#chat")

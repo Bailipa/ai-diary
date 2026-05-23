@@ -198,6 +198,94 @@ class LlmPool:
         error_summary = "; ".join(errors) if errors else "没有可用的Provider"
         raise Exception(f"所有Provider均失败: {error_summary}")
 
+    async def stream_chat_with_tool_loop(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        execute_tool: Callable,
+        max_turns: int = 5,
+        **options,
+    ) -> AsyncIterator[dict]:
+        """流式聊天，带工具调用处理。
+        Yields: {"type": "text", "content": "..."} 或 {"type": "tool", "name": "...", "args": {...}}"""
+        providers = await self.get_active_providers()
+        errors = []
+        messages = list(messages)
+
+        for provider in providers:
+            quota = _get_provider_attr(provider, "quota_remaining")
+            if quota is not None and quota <= 0:
+                continue
+
+            try:
+                for turn in range(max_turns):
+                    tool_calls_this_turn = None
+
+                    async for event in self._stream_provider_full(
+                        provider, messages, tools=tools, **options
+                    ):
+                        if event["type"] == "text":
+                            yield event
+                        elif event["type"] == "tool_calls":
+                            tool_calls_this_turn = event["calls"]
+
+                    if not tool_calls_this_turn:
+                        provider_id = _get_provider_attr(provider, "id")
+                        await self.storage.mark_provider_success(provider_id)
+                        logger.info("Provider %s succeeded (stream turn %d)",
+                                     _get_provider_attr(provider, "name", "unknown"), turn)
+                        return
+
+                    messages.append({
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": tc["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": tc["function"]["name"],
+                                    "arguments": json.dumps(tc["function"]["arguments"], ensure_ascii=False),
+                                },
+                            }
+                            for tc in tool_calls_this_turn
+                        ],
+                    })
+
+                    for tc in tool_calls_this_turn:
+                        tool_name = tc["function"]["name"]
+                        arguments = tc["function"]["arguments"]
+                        try:
+                            tool_result = await execute_tool(tool_name, arguments)
+                        except ConfirmationRequired:
+                            raise
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": json.dumps(tool_result, ensure_ascii=False),
+                        })
+                        yield {"type": "tool", "name": tool_name, "args": arguments}
+
+                provider_id = _get_provider_attr(provider, "id")
+                await self.storage.mark_provider_success(provider_id)
+
+                async for event in self._stream_provider_full(provider, messages, **options):
+                    if event["type"] == "text":
+                        yield event
+                return
+
+            except ConfirmationRequired:
+                raise
+            except Exception as e:
+                name = _get_provider_attr(provider, "name", "unknown")
+                logger.warning("Provider %s stream tool loop failed: %s", name, e)
+                errors.append(f"[{name}] {e}")
+                await self._handle_provider_error(provider, e)
+                continue
+
+        error_summary = "; ".join(errors) if errors else "没有可用的Provider"
+        raise Exception(f"所有Provider均失败: {error_summary}")
+
     async def _chat_with_tool_loop_single(
         self,
         provider,
@@ -303,7 +391,13 @@ class LlmPool:
         raise Exception(f"所有Provider均失败: {error_summary}")
 
     async def _stream_provider(self, provider, messages: list[dict], **options) -> AsyncIterator[str]:
-        """调用单个Provider（流式）"""
+        """调用单个Provider（流式），仅返回文本。"""
+        async for event in self._stream_provider_full(provider, messages, **options):
+            if event["type"] == "text":
+                yield event["content"]
+
+    async def _stream_provider_full(self, provider, messages: list[dict], **options) -> AsyncIterator[dict]:
+        """调用单个Provider（流式），返回完整事件（文本和工具调用）。"""
         base_url = _get_provider_attr(provider, "base_url")
         api_key = _get_provider_attr(provider, "api_key")
         model = _get_provider_attr(provider, "model")
@@ -319,21 +413,61 @@ class LlmPool:
                 json={
                     "model": model,
                     "messages": messages,
-                    **options
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                    **options,
                 },
-                timeout=60.0
+                timeout=httpx.Timeout(60.0, connect=10.0)
             ) as response:
                 response.raise_for_status()
+                pending = {}
                 async for line in response.aiter_lines():
-                    if line.startswith("data: "):
-                        data = line[6:]
-                        if data == "[DONE]":
-                            return
+                    if not line.startswith("data: "):
+                        continue
+                    data = line[6:]
+                    if data == "[DONE]":
+                        break
+                    try:
                         chunk = json.loads(data)
-                        if "choices" in chunk and chunk["choices"]:
-                            content = chunk["choices"][0].get("delta", {}).get("content")
-                            if content:
-                                yield content
+                    except json.JSONDecodeError:
+                        continue
+                    if "choices" not in chunk or not chunk["choices"]:
+                        continue
+                    delta = chunk["choices"][0].get("delta", {})
+
+                    content = delta.get("content")
+                    if content:
+                        yield {"type": "text", "content": content}
+
+                    raw_tcs = delta.get("tool_calls") or []
+                    for tc in raw_tcs:
+                        idx = tc.get("index", 0)
+                        if idx not in pending:
+                            pending[idx] = {
+                                "id": tc.get("id", ""),
+                                "type": tc.get("type", "function"),
+                                "function": {"name": "", "arguments": ""},
+                            }
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            pending[idx]["function"]["name"] = fn["name"]
+                        if "arguments" in fn:
+                            pending[idx]["function"]["arguments"] += fn["arguments"]
+
+                if pending:
+                    resolved = []
+                    for idx in sorted(pending):
+                        tc = pending[idx]
+                        arg_str = tc["function"]["arguments"]
+                        try:
+                            args = json.loads(arg_str) if arg_str.strip() else {}
+                        except json.JSONDecodeError:
+                            args = {}
+                        resolved.append({
+                            "id": tc["id"],
+                            "function": {"name": tc["function"]["name"], "arguments": args},
+                        })
+                    yield {"type": "tool_calls", "calls": resolved}
 
     async def _handle_provider_error(self, provider, err: Exception):
         """处理Provider错误，更新状态"""
