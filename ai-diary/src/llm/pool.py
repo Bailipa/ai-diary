@@ -269,9 +269,20 @@ class LlmPool:
                 provider_id = _get_provider_attr(provider, "id")
                 await self.storage.mark_provider_success(provider_id)
 
+                has_text = False
                 async for event in self._stream_provider_full(provider, messages, **options):
                     if event["type"] == "text":
+                        has_text = True
                         yield event
+
+                if not has_text:
+                    fallback = await self._with_retry(
+                        self._do_call_provider_raw,
+                        provider, messages, **options
+                    )
+                    content = fallback.get("content")
+                    if content:
+                        yield {"type": "text", "content": content}
                 return
 
             except ConfirmationRequired:
@@ -279,6 +290,19 @@ class LlmPool:
             except Exception as e:
                 name = _get_provider_attr(provider, "name", "unknown")
                 logger.warning("Provider %s stream tool loop failed: %s", name, e)
+                try:
+                    result = await self._chat_with_tool_loop_single(
+                        provider, messages, tools, execute_tool, max_turns, **options
+                    )
+                    if result:
+                        yield {"type": "text", "content": result}
+                        provider_id = _get_provider_attr(provider, "id")
+                        await self.storage.mark_provider_success(provider_id)
+                        return
+                except ConfirmationRequired:
+                    raise
+                except Exception:
+                    pass
                 errors.append(f"[{name}] {e}")
                 await self._handle_provider_error(provider, e)
                 continue
