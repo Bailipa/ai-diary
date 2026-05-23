@@ -73,6 +73,7 @@ class DiaryApp(App):
         self._pending_confirm_msg = None
         self.web_search_service = None
         self.log_buffer = []
+        self._last_user_message = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -345,9 +346,14 @@ class DiaryApp(App):
             await self._handle_confirmation(user_input)
             return
 
+        if user_input in ("重试", "retry") and self._last_user_message:
+            user_input = self._last_user_message
+
         if user_input.startswith("/"):
             await self._handle_command(user_input)
             return
+
+        self._last_user_message = user_input
 
         chat = self.query_one("#chat")
 
@@ -424,6 +430,7 @@ class DiaryApp(App):
             return result
 
         accumulated = []
+        tools_called = []
 
         try:
             async for event in self.llm_pool.stream_chat_with_tool_loop(
@@ -437,6 +444,7 @@ class DiaryApp(App):
                     self._log_tool("💭", f"思考: {event['content'][:50]}")
                 elif event["type"] == "tool":
                     info = self._describe_tool_short(event["name"])
+                    tools_called.append(info)
                     desc = f"调用 {info}"
                     if event["name"] == "web_search":
                         desc = f"搜索 \"{event.get('args', {}).get('query', '')}\""
@@ -448,7 +456,15 @@ class DiaryApp(App):
         except ConfirmationRequired:
             raise
 
-        return "".join(accumulated)
+        result = "".join(accumulated).strip()
+        _PLACEHOLDERS = {"明白", "好的", "知道了", "最近还有别的想聊的吗？"}
+        clean = result.rstrip("。，!！?？")
+        if clean in _PLACEHOLDERS or len(clean) < 4:
+            if tools_called:
+                result = f"好的（已{tools_called[-1]}）。还有什么想聊的？"
+            else:
+                result = "有什么想聊的？"
+        return result
 
     @staticmethod
     def _describe_tool_short(tool_name: str) -> str:
