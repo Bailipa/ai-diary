@@ -1,6 +1,5 @@
 """Diary TUI应用"""
 import asyncio
-import json
 import logging
 from pathlib import Path
 from datetime import datetime
@@ -425,13 +424,9 @@ class DiaryApp(App):
             await self._update_sidebar()
 
             if result.get("ok"):
-                data_desc = json.dumps(result, ensure_ascii=False)
                 thinking_msg.update(f"AI: ✅ 已执行 {tool_name}")
             else:
                 thinking_msg.update(f"AI: ❌ 执行失败 - {result.get('error', '未知错误')}")
-
-            await self.session_manager.add_message("assistant",
-                f"已执行工具 {tool_name}: {json.dumps(arguments, ensure_ascii=False)}")
         else:
             await chat.mount(Static(
                 f"你: {user_input}", classes="message user-msg"
