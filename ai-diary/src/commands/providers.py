@@ -1,10 +1,28 @@
 """Provider管理命令 — /provider add/list/delete/enable/test"""
+import uuid
 from .base import Command, CommandContext, CommandResult
 
 
 class ProviderCommand(Command):
     name = "provider"
     brief = "管理LLM Provider（add|list|delete|enable|test）"
+    _extra_tool_schemas = [{
+        "type": "function",
+        "function": {
+            "name": "add_provider",
+            "description": "添加一个新的 LLM Provider。先测试连通性，通过后才保存。用户提供 url、key、model 等信息时调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "显示名称，如'DeepSeek'"},
+                    "api_key": {"type": "string", "description": "API密钥"},
+                    "base_url": {"type": "string", "description": "API地址，如 https://api.deepseek.com/v1"},
+                    "model": {"type": "string", "description": "模型名，如 deepseek-chat"},
+                },
+                "required": ["name", "api_key", "base_url", "model"],
+            },
+        },
+    }]
 
     async def execute(self, args: str, ctx: CommandContext) -> CommandResult:
         sub_parts = args.split(maxsplit=1)
@@ -79,3 +97,35 @@ class ProviderCommand(Command):
             return CommandResult.ok(
                 "系统: 可用子命令: add / list / delete / enable / test\n示例: /provider add"
             )
+
+    async def execute_tool(self, arguments: dict, ctx: CommandContext) -> dict:
+        name = arguments.get("name", "").strip()
+        api_key = arguments.get("api_key", "").strip()
+        base_url = arguments.get("base_url", "").strip()
+        model = arguments.get("model", "").strip()
+
+        if not all([name, api_key, base_url, model]):
+            return {"ok": False, "error": "缺少必要信息（name/api_key/base_url/model）"}
+
+        base_url = base_url.rstrip("/")
+        if base_url.endswith("/chat/completions"):
+            base_url = base_url[:-len("/chat/completions")]
+
+        test = await ctx.provider_service.test_connection(base_url, api_key, model)
+        if not test.get("ok"):
+            return {"ok": False, "error": f"连通性测试失败: {test.get('error', '未知错误')}"}
+
+        provider = {
+            "id": str(uuid.uuid4()),
+            "name": name,
+            "api_key": api_key,
+            "base_url": base_url,
+            "model": model,
+            "priority": 0,
+            "is_active": True,
+            "quota_remaining": None,
+        }
+        result = await ctx.provider_service.add_provider(provider)
+        if result.get("ok"):
+            return {"ok": True, "name": name, "model": model, "tested": True}
+        return {"ok": False, "error": result.get("error", "添加失败")}

@@ -397,7 +397,7 @@ class DiaryApp(App):
         messages = self.prompt_engine.build_messages(user_input, history[:-1], context)
         tools = self.registry.get_tool_schemas()
 
-        _NO_CONFIRM_TOOLS = {"add_tag", "view_history", "delete_countdown", "delete_goal", "update_goal_progress", "upsert_timeslot", "clear_timeslot"}
+        _NO_CONFIRM_TOOLS = {"add_tag", "view_history", "delete_countdown", "delete_goal", "update_goal_progress", "upsert_timeslot", "clear_timeslot", "add_provider"}
 
         async def tool_handler(tool_name: str, arguments: dict) -> dict:
             cmd = self.registry._find_by_tool_name(tool_name)

@@ -2,6 +2,7 @@
 import logging
 import re
 import uuid
+import httpx
 from typing import Optional
 
 logger = logging.getLogger("ai_diary.provider")
@@ -110,3 +111,34 @@ class ProviderService:
                 except Exception:
                     pass
             return {"ok": False, "error": err_msg, "provider": p}
+
+    async def test_connection(self, base_url: str, api_key: str, model: str) -> dict:
+        """直接测试一个外部Provider的连通性。返回 {"ok": True/False, ...}"""
+        url = base_url.rstrip("/") + "/chat/completions"
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": model,
+                        "messages": [{"role": "user", "content": "Say OK"}],
+                        "max_tokens": 10,
+                    },
+                    timeout=httpx.Timeout(15.0, connect=8.0),
+                )
+                if resp.status_code >= 400:
+                    detail = resp.text[:200]
+                    if resp.status_code == 401 or resp.status_code == 403:
+                        detail = "API Key 无效或无权访问"
+                    return {"ok": False, "error": f"HTTP {resp.status_code}: {detail}"}
+                return {"ok": True}
+        except httpx.TimeoutException:
+            return {"ok": False, "error": "连接超时，请检查 URL 是否正确"}
+        except httpx.ConnectError:
+            return {"ok": False, "error": "无法连接，请检查 URL 和网络"}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
