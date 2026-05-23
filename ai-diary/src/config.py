@@ -56,7 +56,7 @@ def get_config_path() -> str:
     return str(get_data_dir() / "config.json")
 
 
-CURRENT_PROMPT_VERSION = 9
+CURRENT_PROMPT_VERSION = 10
 
 def get_prompts_path() -> str:
     """Get the path to prompts.json. Copies default if not present.
