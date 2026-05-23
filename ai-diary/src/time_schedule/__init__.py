@@ -31,15 +31,23 @@ class TimeScheduleManager:
         lines = []
         prev_end = None
 
-        for s in slots:
+        for i, s in enumerate(slots):
             if prev_end and prev_end != s["start_time"]:
                 gap = _time_diff(prev_end, s["start_time"])
                 if gap >= 1.0:
                     lines.append("")
+
+            is_last = (i == len(slots) - 1)
             activity = s["activity"]
-            if len(activity) > 18:
-                activity = activity[:16] + ".."
-            lines.append(f"{s['start_time']} {activity}")
+            max_len = 14 if not is_last else 18
+            if len(activity) > max_len:
+                activity = activity[:max_len - 2] + ".."
+
+            if is_last:
+                lines.append(f"{s['start_time']} {activity}")
+            else:
+                dur = _time_diff_min(s["start_time"], s["end_time"])
+                lines.append(f"{s['start_time']} {activity} ({dur}m)")
             prev_end = s["end_time"]
 
         return "\n".join(lines[:15])
@@ -50,3 +58,10 @@ def _time_diff(a: str, b: str) -> float:
     ah, am = int(a[:2]), int(a[3:5])
     bh, bm = int(b[:2]), int(b[3:5])
     return (bh - ah) + (bm - am) / 60.0
+
+
+def _time_diff_min(a: str, b: str) -> int:
+    """hh:mm 差值（分钟）。"""
+    ah, am = int(a[:2]), int(a[3:5])
+    bh, bm = int(b[:2]), int(b[3:5])
+    return (bh - ah) * 60 + (bm - am)
