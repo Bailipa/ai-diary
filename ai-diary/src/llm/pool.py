@@ -226,6 +226,8 @@ class LlmPool:
                     ):
                         if event["type"] == "text":
                             yield event
+                        elif event["type"] == "thinking":
+                            yield event
                         elif event["type"] == "tool_calls":
                             tool_calls_this_turn = event["calls"]
 
@@ -245,7 +247,9 @@ class LlmPool:
                                 "type": "function",
                                 "function": {
                                     "name": tc["function"]["name"],
-                                    "arguments": json.dumps(tc["function"]["arguments"], ensure_ascii=False),
+                                    "arguments": json.dumps(tc["function"]["arguments"], ensure_ascii=False)
+                                    if isinstance(tc["function"]["arguments"], dict)
+                                    else tc["function"]["arguments"],
                                 },
                             }
                             for tc in tool_calls_this_turn
@@ -274,6 +278,8 @@ class LlmPool:
                     if event["type"] == "text":
                         has_text = True
                         yield event
+                    elif event["type"] == "thinking":
+                        yield event
 
                 if not has_text:
                     fallback = await self._with_retry(
@@ -301,8 +307,8 @@ class LlmPool:
                         return
                 except ConfirmationRequired:
                     raise
-                except Exception:
-                    pass
+                except Exception as fallback_err:
+                    logger.debug("Fallback tool loop also failed: %s", fallback_err)
                 errors.append(f"[{name}] {e}")
                 await self._handle_provider_error(provider, e)
                 continue

@@ -48,7 +48,10 @@ class WebSearchCommand(Command):
 
     async def execute_tool(self, arguments: dict, ctx: CommandContext) -> dict:
         query = arguments.get("query", "").strip()
-        max_results = arguments.get("max_results", 5)
+        try:
+            max_results = int(arguments.get("max_results", 5))
+        except (ValueError, TypeError):
+            max_results = 5
         if not query:
             return {"ok": False, "error": "缺少搜索关键词"}
         if not ctx.web_search_service:

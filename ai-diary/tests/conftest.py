@@ -12,9 +12,9 @@ from src.commands.goals import GoalAddCommand, GoalsListCommand
 from src.commands.countdowns import CountdownAddCommand, CountdownsListCommand
 from src.commands.tags import TagCommand
 from src.commands.session import HistoryCommand
-from src.session.manager import SessionManager
-from src.goals.manager import GoalManager
-from src.countdown.manager import CountdownManager
+from src.services.session import SessionService as SessionManager
+from src.services.goal import GoalService as GoalManager
+from src.services.countdown import CountdownService as CountdownManager
 
 
 @pytest_asyncio.fixture

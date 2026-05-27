@@ -1,8 +1,8 @@
 import pytest
-from src.session.manager import SessionManager
-from src.goals.manager import GoalManager
-from src.countdown.manager import CountdownManager
-from src.archive.manager import ArchiveManager
+from src.services.session import SessionService as SessionManager
+from src.services.goal import GoalService as GoalManager
+from src.services.countdown import CountdownService as CountdownManager
+from src.services.archive import ArchiveService as ArchiveManager
 
 
 @pytest.mark.asyncio

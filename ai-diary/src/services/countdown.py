@@ -1,10 +1,10 @@
-"""倒数日管理器"""
+"""Countdown service — countdown CRUD and reminder checking."""
 from typing import List, Optional
 from datetime import date, datetime, timedelta
 
 
-class CountdownManager:
-    """倒数日管理器"""
+class CountdownService:
+    """倒数日服务"""
 
     def __init__(self, storage):
         self.storage = storage
@@ -39,7 +39,6 @@ class CountdownManager:
         return result
 
     async def delete_countdown(self, title: str) -> bool:
-        """删除匹配标题的倒数日。返回是否成功删除。"""
         return await self.storage.delete_countdown_by_title(title)
 
     async def check_reminders(self) -> List[dict]:

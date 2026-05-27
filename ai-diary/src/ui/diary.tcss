@@ -2,6 +2,13 @@ Screen {
     background: $surface;
 }
 
+/* ── Loading / Startup ── */
+.loading-msg {
+    color: $text 60%;
+    text-style: italic;
+    content-align: center middle;
+}
+
 /* ── Sidebar ── */
 #sidebar {
     width: 32;
@@ -23,6 +30,7 @@ Screen {
     margin-left: 0;
     color: $text 60%;
     margin-bottom: 0;
+    height: auto;
 }
 
 #today-date {
@@ -72,18 +80,29 @@ Screen {
     height: 1fr;
     padding: 1 2;
     overflow-y: auto;
+    scrollbar-size: 1 0;
 }
 
+/* ── Messages ── */
 .message {
     margin: 1 0;
+    padding: 0;
 }
 
 .user-msg {
     color: $text;
+    border-left: solid $accent 40%;
+    padding-left: 2;
 }
 
 .ai-msg {
     color: $accent;
+    margin-top: 1;
+    margin-bottom: 1;
+}
+
+.ai-msg.streaming {
+    color: $accent 85%;
 }
 
 .error-msg {
@@ -94,16 +113,15 @@ Screen {
     color: $secondary;
 }
 
-/* ── Input area ── */
-#input-area {
-    height: auto;
-    min-height: 3;
-    border-top: solid $primary 30%;
-    padding: 0 1;
+Markdown > * {
+    margin: 0;
+    padding: 0;
 }
 
+/* ── Inline Input ── */
 #user-input {
     width: 1fr;
+    margin: 1 0;
     background: $panel;
     color: $foreground 90%;
     border: tall $border-blurred;
@@ -125,5 +143,3 @@ Screen {
     background: ansi_black;
     color: ansi_bright_white;
 }
-
-

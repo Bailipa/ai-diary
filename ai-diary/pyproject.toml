@@ -8,9 +8,22 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ai-diary"
 version = "0.1.0"
-description = "本地运行的AI日记软件"
+description = "本地运行的AI日记软件 — 通过与AI对话记录日记，自动总结归档"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.10"
+keywords = ["diary", "ai", "llm", "tui", "journal"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Text Processing :: General",
+]
 dependencies = [
     "textual==8.1.0",
     "httpx==0.27.0",
@@ -25,4 +38,6 @@ where = ["."]
 diary = "src.ui.app:run_diary"
 
 [project.urls]
-Homepage = "https://github.com/example/ai-diary"
+Homepage = "https://github.com/Bailipa/ai-diary"
+Repository = "https://github.com/Bailipa/ai-diary"
+Issues = "https://github.com/Bailipa/ai-diary/issues"

@@ -56,6 +56,14 @@ class DoctorService:
         return {"ok": True, "message": ", ".join(details), "providers": details}
 
     def _check_prompts(self) -> dict:
-        if self.prompts_path.exists():
-            return {"ok": True, "message": str(self.prompts_path)}
-        return {"ok": False, "message": "prompts.json not found"}
+        prompts_dir = self.prompts_path.parent if self.prompts_path.suffix == ".json" else self.prompts_path
+        if prompts_dir.exists():
+            md_files = list(prompts_dir.glob("*.md"))
+            json_file = prompts_dir / "prompts.json"
+            if md_files:
+                names = [f.stem for f in md_files]
+                return {"ok": True, "message": f"{prompts_dir} ({', '.join(names)})"}
+            if json_file.exists():
+                return {"ok": True, "message": str(json_file)}
+            return {"ok": False, "message": "no prompts found"}
+        return {"ok": False, "message": f"prompts dir not found: {prompts_dir}"}

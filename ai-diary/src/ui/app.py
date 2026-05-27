@@ -1,21 +1,29 @@
 """Diary TUI应用"""
 import asyncio
 import logging
+import re
 from pathlib import Path
 from datetime import datetime
+from time import monotonic as _clock
+from collections import deque
+
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Static, Input, Header, Footer
+from textual.widgets import Static, Header, Footer, Markdown
 from textual.binding import Binding
+
+from .widgets import HistoryInput
 
 from ..config import get_db_path, get_diary_dir, get_prompts_path, load_config, get_data_dir, get_config_path
 from ..services.provider import ProviderService
-from ..services.session import SessionService
 from ..services.archive import ArchiveService
 from ..services.context import ContextService
 from ..services.doctor import DoctorService
 from ..services.memory import MemoryService
 from ..services.search import WebSearchService
+from ..services.goal import GoalService
+from ..services.countdown import CountdownService
+from ..services.tag import TagService
 
 from ..llm.pool import ConfirmationRequired
 from ..commands import CommandRegistry, CommandContext
@@ -35,6 +43,10 @@ from ..commands.websearch import WebSearchCommand
 
 logger = logging.getLogger("ai_diary")
 
+_STREAM_RENDER_INTERVAL = 0.04
+_TYPING_ANIM_INTERVAL = 0.4
+_THINK_TAG = re.compile(r"<(think|reasoning)\s*>(.*?)</\1\s*>", re.DOTALL)
+
 
 class DiaryApp(App):
     """AI日记TUI应用"""
@@ -43,7 +55,9 @@ class DiaryApp(App):
 
     BINDINGS = [
         Binding("ctrl_q", "quit", "退出"),
-        Binding("ctrl+g", "archive", "归档"),
+        Binding("ctrl_g", "archive", "归档"),
+        Binding("ctrl_c", "cancel_or_quit", "取消/退出"),
+        Binding("end", "scroll_bottom_key", "回到底部", show=False),
     ]
 
     _default_theme = "monokai"
@@ -57,12 +71,11 @@ class DiaryApp(App):
         self.goal_manager = None
         self.countdown_manager = None
         self.tag_manager = None
-        self.archive_manager = None
+        self.archive_service = None
         self.config = {}
         self._refresh_task = None
         self._awaiting_provider = False
         self._archiving = False
-        self.session_service = None
         self.archive_service = None
         self.context_service = None
         self.doctor_service = None
@@ -74,6 +87,12 @@ class DiaryApp(App):
         self.web_search_service = None
         self.log_buffer = []
         self._last_user_message = None
+        self._chat_task: asyncio.Task | None = None
+        self._archive_task: asyncio.Task | None = None
+        self._cancelling: bool = False
+        self._streaming: bool = False
+        self._scroll_pending: bool = False
+        self._input_history: deque = deque(maxlen=100)
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -86,22 +105,62 @@ class DiaryApp(App):
                 yield Static("暂无倒数日", id="countdowns-list", classes="sidebar-empty")
                 yield Static("目标", classes="section-title")
                 yield Static("暂无目标", id="goals-list", classes="sidebar-empty")
-                yield Static("🕐 时间表", classes="section-title")
+                yield Static("\U0001f550 时间表", classes="section-title")
                 yield Static("暂无时间记录", id="timeslot-display", classes="sidebar-empty")
             with Vertical(id="main"):
                 with Vertical(id="chat"):
-                    yield Static("欢迎使用AI日记！输入内容开始对话...", id="welcome")
-                with Horizontal(id="input-area"):
-                    yield Input(placeholder="输入内容...", id="user-input")
+                    yield Static("欢迎使用AI日记！正在启动...", id="welcome", classes="loading-msg")
             with Vertical(id="sidebar-right"):
-                yield Static("🔧 工具日志", classes="section-title")
+                yield Static("\U0001f527 工具日志", classes="section-title")
                 yield Static("", id="tool-log", classes="sidebar-empty")
         yield Footer()
 
+    # ── loading helpers ──
+
+    def _loading_msg(self, text: str) -> None:
+        try:
+            self.query_one("#welcome").update(text)
+        except Exception:
+            pass
+
+    def _clear_loading(self) -> None:
+        try:
+            self.query_one("#welcome").remove()
+        except Exception:
+            pass
+
+    # ── input lifecycle ──
+
+    async def _show_input(self) -> None:
+        try:
+            old = self.query_one("#user-input")
+            old.focus()
+            return
+        except Exception:
+            pass
+        input_widget = HistoryInput(
+            placeholder="输入内容...",
+            id="user-input",
+            history=self._input_history,
+        )
+        await self.query_one("#chat").mount(input_widget)
+        input_widget.focus()
+        self.scroll_bottom()
+
+    def _hide_input(self) -> None:
+        try:
+            self.query_one("#user-input").remove()
+        except Exception:
+            pass
+
+    # ── mount ──
+
     async def on_mount(self):
+        self._loading_msg("正在初始化服务...")
         await self._init_services()
+        self._loading_msg("正在加载记忆系统...")
         await self.memory_service.init()
-        self.query_one("#user-input").focus()
+        self._clear_loading()
         self._refresh_task = asyncio.create_task(self._periodic_refresh())
         providers = await self.llm_pool.get_active_providers()
         if not providers:
@@ -120,13 +179,13 @@ class DiaryApp(App):
 
         from ..storage.sqlite import SQLiteStorage
         from ..storage.txt import TxtArchiver
-        from ..session.manager import SessionManager
+        from ..services.session import SessionService as SessionManager
         from ..llm.pool import LlmPool
         from ..prompt.engine import PromptEngine
-        from ..goals.manager import GoalManager
-        from ..countdown.manager import CountdownManager
-        from ..tags.manager import TagManager
-        from ..archive.manager import ArchiveManager
+        from ..services.goal import GoalService as GoalManager
+        from ..services.countdown import CountdownService as CountdownManager
+        from ..services.tag import TagService as TagManager
+        from ..services.archive import ArchiveService
         from ..time_schedule import TimeScheduleManager
 
         self.config = load_config()
@@ -144,21 +203,17 @@ class DiaryApp(App):
 
         self.session_manager = SessionManager(self.storage)
         self.llm_pool = LlmPool(self.storage)
-        self.prompt_engine = PromptEngine(
-            self.config.get("prompts", {}).get("file", get_prompts_path())
-        )
+        prompts_spec = self.config.get("prompts", {}).get("dir", "prompts")
+        self.prompt_engine = PromptEngine(prompts_dir=prompts_spec)
         self.goal_manager = GoalManager(self.storage)
         self.countdown_manager = CountdownManager(self.storage)
         self.tag_manager = TagManager(self.storage)
-        self.archive_manager = ArchiveManager(
-            self.llm_pool, self.storage, txt_archiver, self.prompt_engine
-        )
+        self.archive_service = ArchiveService(self.llm_pool, self.storage, txt_archiver, self.prompt_engine)
         self.time_schedule_manager = TimeScheduleManager(self.storage)
 
         self.provider_service = ProviderService(self.storage, self.llm_pool)
 
-        self.session_service = SessionService(self.session_manager, self.storage)
-        self.archive_service = ArchiveService(self.archive_manager)
+        self.archive_service = ArchiveService(self.llm_pool, self.storage, txt_archiver, self.prompt_engine)
         self.memory_service = MemoryService(self.llm_pool, str(get_data_dir()))
         self.web_search_service = WebSearchService(
             self.config.get("search", {}).get("tavily_api_key", "")
@@ -203,7 +258,7 @@ class DiaryApp(App):
             goal_manager=self.goal_manager,
             countdown_manager=self.countdown_manager,
             tag_manager=self.tag_manager,
-            archive_manager=self.archive_manager,
+            archive_manager=self.archive_service,
             provider_service=self.provider_service,
             doctor_service=self.doctor_service,
             memory_service=self.memory_service,
@@ -223,9 +278,10 @@ class DiaryApp(App):
             "输入 /provider add 开始配置，或输入 /help 查看所有命令。\n",
             classes="message help-msg"
         ))
+        await self._show_input()
 
     async def _init_session(self):
-        info = await self.session_service.get_or_create()
+        info = await self.session_manager.get_or_create()
         chat = self.query_one("#chat")
 
         if info["action"] == "restore":
@@ -238,26 +294,33 @@ class DiaryApp(App):
                         await self.archive_service.archive(info["session_id"])
                         self.notify(f"已自动归档 {session_date} 的日记")
                         logger.info("Auto-archived session from %s", session_date)
-                    except Exception:
-                        pass
-                    info = await self.session_service.get_or_create()
+                    except Exception as e:
+                        logger.warning("Auto-archive failed for session %s: %s", info.get("session_id"), e)
+                    info = await self.session_manager.get_or_create()
 
         if info["action"] == "restore":
-            await chat.mount(Static(
+            widgets = []
+            widgets.append(Static(
                 f"继续上次的对话（{info['msg_count']} 条消息）。输入 /help 查看命令。",
                 classes="message help-msg"
             ))
             for msg in info["messages"]:
-                role = "你" if msg.get("role") == "user" else "AI"
                 content = msg.get("content", "")
-                if content:
-                    cls = "message user-msg" if msg.get("role") == "user" else "message ai-msg"
-                    await chat.mount(Static(f"{role}: {content}", classes=cls))
+                if not content:
+                    continue
+                if msg.get("role") == "user":
+                    widgets.append(Static(f"你: {content}", classes="message user-msg"))
+                else:
+                    widgets.append(Markdown(f"AI:\n\n{content}", classes="message ai-msg"))
+            if widgets:
+                await chat.mount_all(widgets)
         else:
             chat.remove_children()
             await chat.mount(Static(
                 "你好！今天过得怎么样？有什么想分享的吗？", classes="message ai-msg"
             ))
+
+        await self._show_input()
 
     async def _update_sidebar(self):
         today = datetime.now().strftime("%Y年%m月%d日 %A")
@@ -288,7 +351,9 @@ class DiaryApp(App):
         cd_widget = self.query_one("#countdowns-list")
         if cds:
             cd_widget.set_class(False, "sidebar-empty")
-            cd_widget.update("\n".join([f"\u25aa {c['title']} ({c['days_left']}天)" for c in cds]))
+            cd_widget.update("\n".join(
+                [f"\u25aa {c['title']} ({c['days_left']}天)" for c in cds]
+            ))
         else:
             cd_widget.set_class(True, "sidebar-empty")
             cd_widget.update("暂无倒数日")
@@ -300,7 +365,9 @@ class DiaryApp(App):
         goal_widget = self.query_one("#goals-list")
         if goals:
             goal_widget.set_class(False, "sidebar-empty")
-            goal_widget.update("\n".join([f"\u25aa {g['title']} ({g['progress']}%)" for g in goals[:5]]))
+            goal_widget.update("\n".join(
+                [f"\u25aa {g['title']} ({g['progress']}%)" for g in goals[:5]]
+            ))
         else:
             goal_widget.set_class(True, "sidebar-empty")
             goal_widget.update("暂无目标")
@@ -327,23 +394,27 @@ class DiaryApp(App):
 
     async def on_input_submitted(self, event):
         if event.input.id == "user-input":
-            text = event.input.value
-            event.input.value = ""
-            event.input.focus()
+            text = event.input.value.strip()
+            if text:
+                event.input.commit(text)
             await self._handle_user_input(text)
 
     async def _handle_user_input(self, user_input: str):
-        user_input = user_input.strip()
+        self._hide_input()
+
         if not user_input:
+            await self._show_input()
             return
 
         if self._awaiting_provider:
             await self._parse_provider_input(user_input)
             self._awaiting_provider = False
+            await self._show_input()
             return
 
         if self._pending_confirm is not None:
             await self._handle_confirmation(user_input)
+            await self._show_input()
             return
 
         if user_input in ("重试", "retry") and self._last_user_message:
@@ -351,6 +422,7 @@ class DiaryApp(App):
 
         if user_input.startswith("/"):
             await self._handle_command(user_input)
+            await self._show_input()
             return
 
         self._last_user_message = user_input
@@ -360,7 +432,7 @@ class DiaryApp(App):
         providers = await self.llm_pool.get_active_providers()
         if not providers:
             await chat.mount(Static(
-                "\n📝 欢迎！首先需要配置一个 AI Provider。\n\n"
+                "\n\U0001f4dd 欢迎！首先需要配置一个 AI Provider。\n\n"
                 "支持 OpenAI / DeepSeek / 火山方舟 / Ollama 等。\n\n"
                 "请直接输入 Provider 配置信息，格式:\n"
                 "  name=名称 url=API地址 key=密钥 model=模型名\n\n"
@@ -374,74 +446,153 @@ class DiaryApp(App):
             ))
             self._awaiting_provider = True
             self.scroll_bottom()
+            await self._show_input()
             return
 
-        user_msg = Static(f"你: {user_input}", classes="message user-msg")
+        ts = datetime.now().strftime("%H:%M")
+        user_msg = Static(f"[{ts}] 你: {user_input}", classes="message user-msg")
         await chat.mount(user_msg)
         await self.session_manager.add_message("user", user_input)
 
-        thinking_msg = Static("AI: ", classes="message ai-msg")
+        ts = datetime.now().strftime("%H:%M")
+        prefix = f"[{ts}] AI: "
+        thinking_msg = Markdown(prefix, classes="message ai-msg streaming")
         await chat.mount(thinking_msg)
+        self.scroll_bottom()
+
+        self._streaming = True
+        self._cancelling = False
+        accumulated = []
+
+        async def _run():
+            return await self._chat_with_tools(user_input, thinking_msg, accumulated, prefix)
+
+        self._chat_task = asyncio.create_task(_run())
 
         try:
-            response = await self._chat_with_tools(user_input, thinking_msg)
-            await self.session_manager.add_message("assistant", response)
-
-            await self._update_sidebar()
-            await self.memory_service.remember([
-                {"role": "user", "content": user_input},
-                {"role": "assistant", "content": response},
-            ])
+            final_response = await self._chat_task
+        except asyncio.CancelledError:
+            partial = "".join(accumulated).strip() if accumulated else ""
+            if partial:
+                thinking_msg.update(f"{prefix}\n\n{partial}\n\n*[已取消]*")
+            else:
+                thinking_msg.update(f"{prefix}*[已取消]*")
+            self._streaming = False
+            self.scroll_bottom()
+            await self._show_input()
+            return
         except ConfirmationRequired as cr:
-            thinking_msg.remove()
-            self._pending_confirm = (cr.tool_name, cr.arguments)
             label = self._describe_tool(cr.tool_name, cr.arguments)
-            self._pending_confirm_msg = await chat.mount(Static(
-                f"AI: {label}\n确认执行？输入 y 确认，n 取消。",
-                classes="message ai-msg"
+            self._pending_confirm = (cr.tool_name, cr.arguments)
+            confirm_msg = await chat.mount(Static(
+                f"\u2139\ufe0f {label}\n确认执行？输入 y 确认，n 取消。",
+                classes="message help-msg"
             ))
+            self._pending_confirm_msg = confirm_msg
+            thinking_msg.set_class(False, "streaming")
+            self._streaming = False
+            self.scroll_bottom()
+            await self._show_input()
+            return
         except Exception as e:
             logger.warning("LLM chat failed: %s", e)
             err_text = str(e)
             if "所有Provider均失败" in err_text:
-                err_text = "所有Provider均调用失败，请检查Provider配置和网络连接。输入 /provider list 查看状态。"
-            thinking_msg.update(f"AI: 生成失败 - {err_text[:120]}")
+                err_text = (
+                    "所有Provider均调用失败，请检查Provider配置和网络连接。"
+                    "输入 /provider list 查看状态。"
+                )
+            thinking_msg.update(f"{prefix}\u274c 生成失败 - {err_text[:120]}")
+            thinking_msg.set_class(False, "streaming")
+            self._streaming = False
+            self.scroll_bottom()
+            await self._show_input()
+            return
+
+        self._streaming = False
+
+        if final_response:
+            thinking_msg.update(f"{prefix}\n\n{final_response}")
+            thinking_msg.set_class(False, "streaming")
+            await self.session_manager.add_message("assistant", final_response)
+
+            if not self._cancelling:
+                await self.memory_service.remember([
+                    {"role": "user", "content": user_input},
+                    {"role": "assistant", "content": final_response},
+                ])
 
         self.scroll_bottom()
+        await self._show_input()
 
-    async def _chat_with_tools(self, user_input: str, thinking_msg: Static = None) -> str:
+    async def _chat_with_tools(self, user_input: str, thinking_msg=None, accumulated=None, prefix: str = "AI: ") -> str:
+        if accumulated is None:
+            accumulated = []
+
         history = await self.session_manager.get_messages()
         context = await self.context_service.build(user_input)
         messages = self.prompt_engine.build_messages(user_input, history[:-1], context)
         tools = self.registry.get_tool_schemas()
 
-        _NO_CONFIRM_TOOLS = {"add_tag", "view_history", "delete_countdown", "delete_goal", "update_goal_progress", "upsert_timeslot", "clear_timeslot", "add_provider", "web_search"}
+        _NO_CONFIRM_TOOLS = {
+            "add_tag", "view_history", "delete_countdown", "delete_goal",
+            "update_goal_progress", "upsert_timeslot", "clear_timeslot",
+            "add_provider", "web_search",
+        }
 
         async def tool_handler(tool_name: str, arguments: dict) -> dict:
             cmd = self.registry._find_by_tool_name(tool_name)
             if cmd and cmd.requires_confirmation and tool_name not in _NO_CONFIRM_TOOLS:
                 raise ConfirmationRequired(tool_name, arguments)
             result = await self.registry.execute_tool(tool_name, arguments, self.command_context)
+            await self._update_sidebar()
             info = self._describe_tool_short(tool_name)
             if result.get("ok") and tool_name == "web_search":
-                self._log_tool("🔍", f"搜索完成 → {result.get('count', '?')}条")
-            if result.get("ok") and "effects" not in result:
-                await self._update_sidebar()
+                self._log_tool("\U0001f50d", f"搜索完成 \u2192 {result.get('count', '?')}条")
             return result
 
-        accumulated = []
         tools_called = []
+        thought_parts = []
+        last_render = 0.0
+        typing_active = True
+        dots = 0
+        _typing_timer = None
+
+        if thinking_msg:
+            def _animate_typing():
+                nonlocal dots, typing_active
+                if not typing_active:
+                    return
+                try:
+                    dot_str = "." * ((dots % 4))
+                    thinking_msg.update(f"{prefix}{dot_str}")
+                except Exception:
+                    pass
+                dots += 1
+
+            _typing_timer = self.set_interval(_TYPING_ANIM_INTERVAL, _animate_typing)
 
         try:
             async for event in self.llm_pool.stream_chat_with_tool_loop(
                 messages, tools, tool_handler
             ):
+                if self._cancelling:
+                    break
+
                 if event["type"] == "text":
+                    if typing_active:
+                        typing_active = False
                     accumulated.append(event["content"])
-                    if thinking_msg:
-                        thinking_msg.update(f"AI: {''.join(accumulated)}")
+                    now = _clock()
+                    if now - last_render >= _STREAM_RENDER_INTERVAL:
+                        if thinking_msg:
+                            thinking_msg.update(f"{prefix}{''.join(accumulated)}")
+                        self.scroll_bottom()
+                        last_render = now
+
                 elif event["type"] == "thinking":
-                    self._log_tool("💭", f"思考: {event['content'][:50]}")
+                    thought_parts.append(event["content"])
+
                 elif event["type"] == "tool":
                     info = self._describe_tool_short(event["name"])
                     tools_called.append(info)
@@ -450,13 +601,27 @@ class DiaryApp(App):
                         desc = f"搜索 \"{event.get('args', {}).get('query', '')}\""
                     elif event["name"] == "upsert_timeslot":
                         desc = f"记录 {event.get('args', {}).get('activity', '')}"
-                    self._log_tool("🔧", desc)
+                    self._log_tool("\U0001f527", desc)
                     if thinking_msg:
-                        thinking_msg.update(f"AI: 正在{info}...")
+                        thinking_msg.update(f"{prefix}正在{info}...")
         except ConfirmationRequired:
             raise
+        finally:
+            if _typing_timer is not None:
+                _typing_timer.stop()
 
-        result = "".join(accumulated).strip()
+        if self._cancelling:
+            return ""
+
+        if thought_parts:
+            self._log_tool("\U0001f4ad", f"思考: {''.join(thought_parts)}")
+
+        full_text = "".join(accumulated).strip()
+        for m in _THINK_TAG.finditer(full_text):
+            extracted = m.group(2).strip()
+            if extracted:
+                self._log_tool("\U0001f4ad", f"思考: {extracted}")
+        result = _THINK_TAG.sub("", full_text).strip()
         _PLACEHOLDERS = {"明白", "好的", "知道了", "最近还有别的想聊的吗？"}
         clean = result.rstrip("。，!！?？")
         if clean in _PLACEHOLDERS or len(clean) < 4:
@@ -483,7 +648,6 @@ class DiaryApp(App):
         }.get(tool_name, "执行操作")
 
     def _log_tool(self, icon: str, text: str):
-        from datetime import datetime
         now = datetime.now().strftime("%H:%M")
         self.log_buffer.append({"time": now, "icon": icon, "text": text})
         if len(self.log_buffer) > 12:
@@ -491,7 +655,10 @@ class DiaryApp(App):
         try:
             widget = self.query_one("#tool-log")
             if widget:
-                lines = [f"{entry['time']} {entry['icon']} {entry['text']}" for entry in self.log_buffer]
+                lines = [
+                    f"{entry['time']} {entry['icon']} {entry['text']}"
+                    for entry in self.log_buffer
+                ]
                 widget.set_class(False, "sidebar-empty")
                 widget.update("\n".join(lines))
         except Exception:
@@ -502,29 +669,35 @@ class DiaryApp(App):
         tool_name, arguments = self._pending_confirm
 
         if user_input.lower() in ("y", "yes", "是"):
+            ts = datetime.now().strftime("%H:%M")
             await chat.mount(Static(
-                f"你: {user_input}", classes="message user-msg"
+                f"[{ts}] 你: {user_input}", classes="message user-msg"
             ))
-            thinking_msg = Static("AI执行中...", classes="message ai-msg")
+            thinking_msg = Markdown(f"AI:\u23f3 执行中...", classes="message ai-msg")
             await chat.mount(thinking_msg)
 
             result = await self.registry.execute_tool(tool_name, arguments, self.command_context)
             await self._update_sidebar()
 
             if result.get("ok"):
-                thinking_msg.update(f"AI: ✅ 已执行 {tool_name}")
+                thinking_msg.update(f"AI: \u2705 已完成 - {self._describe_tool(tool_name, arguments)}")
             else:
-                thinking_msg.update(f"AI: ❌ 执行失败 - {result.get('error', '未知错误')}")
+                thinking_msg.update(
+                    f"AI: \u274c 执行失败 - {result.get('error', '未知错误')}"
+                )
         else:
+            ts = datetime.now().strftime("%H:%M")
             await chat.mount(Static(
-                f"你: {user_input}", classes="message user-msg"
+                f"[{ts}] 你: {user_input}", classes="message user-msg"
             ))
             await chat.mount(Static(
                 f"系统: 已取消 {tool_name}", classes="message help-msg"
             ))
 
         self._pending_confirm = None
-        self._pending_confirm_msg = None
+        if self._pending_confirm_msg:
+            self._pending_confirm_msg.remove()
+            self._pending_confirm_msg = None
         self.scroll_bottom()
 
     @staticmethod
@@ -571,7 +744,7 @@ class DiaryApp(App):
         provider = await self.provider_service.parse_input(text)
         if provider is None:
             await chat.mount(Static(
-                "系统: ❌ 信息不完整。需要提供 name, url, key, model。\n"
+                "系统: \u274c 信息不完整。需要提供 name, url, key, model。\n"
                 "格式: name=名称 url=API地址 key=密钥 model=模型名\n"
                 "或用 | 分隔: 名称 | API地址 | 密钥 | 模型名",
                 classes="message error-msg"
@@ -581,13 +754,13 @@ class DiaryApp(App):
         result = await self.provider_service.add_provider(provider)
         if result["ok"]:
             await chat.mount(Static(
-                f"系统: ✅ 已添加Provider '{provider['name']}' (model: {provider['model']})。\n"
+                f"系统: \u2705 已添加Provider '{provider['name']}' (model: {provider['model']})。\n"
                 "现在可以开始对话了！输入 /provider test 测试连接。",
                 classes="message help-msg"
             ))
         else:
             await chat.mount(Static(
-                f"系统: ❌ 添加失败 - {result['error']}", classes="message error-msg"
+                f"系统: \u274c 添加失败 - {result['error']}", classes="message error-msg"
             ))
 
     def action_archive(self):
@@ -596,24 +769,25 @@ class DiaryApp(App):
         session_id = self.session_manager.current_session_id
         if session_id:
             self._archiving = True
-            asyncio.create_task(self._do_archive(session_id))
+            self._archive_task = asyncio.create_task(self._do_archive(session_id))
 
     async def _do_archive(self, session_id: str):
         try:
             result = await self.archive_service.archive(session_id)
             self.notify(f"已归档: {result['file_path']}")
-            logger.info("Session archived: %s → %s", session_id, result['file_path'])
+            logger.info("Session archived: %s \u2192 %s", session_id, result['file_path'])
             await self.memory_service.remember(
                 [{"role": "user", "content": f"日记摘要: {result['summary']}"}],
                 metadata={"type": "archive_summary"},
             )
-            await self.session_service.get_or_create()
+            await self.session_manager.get_or_create()
             chat = self.query_one("#chat")
             chat.remove_children()
             await chat.mount(Static(
                 "你好！今天过得怎么样？有什么想分享的吗？", classes="message ai-msg"
             ))
             await self._update_sidebar()
+            await self._show_input()
         except Exception as e:
             logger.warning("Archive failed for session %s: %s", session_id, e)
             self.notify(f"归档失败: {e}", severity="error")
@@ -621,28 +795,61 @@ class DiaryApp(App):
             self._archiving = False
 
     def scroll_bottom(self):
-        self.call_after_refresh(self._do_scroll_bottom)
+        if not self._scroll_pending:
+            self._scroll_pending = True
+            self.set_timer(0.05, self._do_scroll_bottom)
 
     def _do_scroll_bottom(self):
-        chat = self.query_one("#chat")
-        chat.scroll_end(animate=False)
+        self._scroll_pending = False
+        try:
+            chat = self.query_one("#chat")
+            if chat.max_scroll_y > 0:
+                chat.scroll_to(y=chat.max_scroll_y, animate=False)
+        except Exception:
+            pass
+
+    def action_scroll_bottom_key(self):
+        self._scroll_pending = False
+        try:
+            chat = self.query_one("#chat")
+            chat.scroll_to(y=chat.max_scroll_y, animate=False)
+        except Exception:
+            pass
+
+    def action_cancel_or_quit(self):
+        if self._streaming:
+            self._cancelling = True
+            if self._chat_task and not self._chat_task.done():
+                self._chat_task.cancel()
+            if self._archive_task and not self._archive_task.done():
+                self._archive_task.cancel()
+            self.notify("已取消 AI 生成")
+        else:
+            self.exit()
 
     async def _rebuild_chat(self):
         session = await self.session_manager.get_current_session()
         chat = self.query_one("#chat")
+        self._hide_input()
         chat.remove_children()
         if session and session.get("messages"):
+            widgets = []
             for msg in session["messages"]:
-                role = "你" if msg.get("role") == "user" else "AI"
                 content = msg.get("content", "")
-                if content:
-                    cls = "message user-msg" if msg.get("role") == "user" else "message ai-msg"
-                    await chat.mount(Static(f"{role}: {content}", classes=cls))
+                if not content:
+                    continue
+                if msg.get("role") == "user":
+                    widgets.append(Static(f"你: {content}", classes="message user-msg"))
+                else:
+                    widgets.append(Markdown(f"AI:\n\n{content}", classes="message ai-msg"))
+            if widgets:
+                await chat.mount_all(widgets)
         else:
             await chat.mount(Static(
                 "你好！今天过得怎么样？有什么想分享的吗？", classes="message ai-msg"
             ))
         self.scroll_bottom()
+        await self._show_input()
 
 
 def run_diary():

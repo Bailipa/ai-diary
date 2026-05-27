@@ -56,34 +56,35 @@ def get_config_path() -> str:
     return str(get_data_dir() / "config.json")
 
 
-CURRENT_PROMPT_VERSION = 13
+CURRENT_PROMPT_VERSION = 17
+
+def get_prompts_dir() -> str:
+    """Get the path to the prompts directory. Copies default .md files if not present."""
+    target = get_data_dir() / "prompts"
+    target.mkdir(parents=True, exist_ok=True)
+    source = Path(__file__).parent.parent / "prompts"
+
+    md_files = list(target.glob("*.md"))
+    has_json = (target / "prompts.json").exists()
+
+    if not md_files and not has_json:
+        if source.exists():
+            for f in source.iterdir():
+                if f.suffix in (".md", ".json"):
+                    shutil.copy2(str(f), str(target / f.name))
+        else:
+            (target / "identity.md").write_text("## 身份\n你是一个 AI 程序，不具备人类情感和主观意识。")
+            (target / "dialogue.md").write_text("## 对话原则\n- 每轮回复简洁，一个问题为主，不超过 3 句话")
+            (target / "forbidden.md").write_text("## 禁止行为\n- 禁止情绪化回应\n- 禁止主动提供建议")
+            (target / "tools.md").write_text("## 工具使用\n通过 function calling 执行操作。")
+            (target / "archive.md").write_text("请基于以下日记内容生成结构化归档摘要。不超过 200 字。")
+
+    return str(target)
 
 def get_prompts_path() -> str:
-    """Get the path to prompts.json. Copies default if not present.
-    Uses version-based detection to auto-update outdated prompts."""
+    """Get the path to prompts.json (legacy). Kept for backward compatibility."""
     prompts_dir = get_data_dir() / "prompts"
-    prompts_dir.mkdir(parents=True, exist_ok=True)
-    prompts_file = prompts_dir / "prompts.json"
-    default_prompts = Path(__file__).parent.parent / "prompts" / "prompts.json"
-
-    if not prompts_file.exists():
-        if default_prompts.exists():
-            shutil.copy2(str(default_prompts), str(prompts_file))
-        else:
-            prompts_file.write_text(json.dumps({
-                "version": CURRENT_PROMPT_VERSION,
-                "system": "## 身份\n你是一个 AI 程序，不具备人类情感和主观意识。你的唯一功能是通过结构化提问协助用户记录日记。\n\n## 对话原则\n- 每轮回复简洁，一个问题为主，不超过 3 句话\n- 三层追问框架：\"发生了什么\" → \"你当时的反应是什么\" → \"你现在怎么看\"\n- 用户表示不愿深入时，换方向提问，不纠缠\n\n## 禁止行为\n- 禁止情绪化回应或假装共情\n- 禁止主动提供建议\n\n## 工具使用\n通过 function calling 执行操作。用户表达创建/删除/更新意图时，直接调用对应工具。",
-                "archive": "请基于以下日记内容生成结构化的归档摘要。不超过 200 字。"
-            }, ensure_ascii=False, indent=2))
-    else:
-        try:
-            user_version = json.loads(prompts_file.read_text()).get("version", 0)
-        except (json.JSONDecodeError, OSError):
-            user_version = 0
-        if user_version < CURRENT_PROMPT_VERSION and default_prompts.exists():
-            shutil.copy2(str(default_prompts), str(prompts_file))
-
-    return str(prompts_file)
+    return str(prompts_dir / "prompts.json")
 
 
 def get_diary_dir() -> str:

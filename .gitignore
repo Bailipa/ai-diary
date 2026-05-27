@@ -9,3 +9,8 @@ dist/
 *.log
 .env
 config.json
+
+# Internal dev docs
+DEBUG_HANDOFF.md
+REFACTOR.md
+AI-Diary-项目计划.md

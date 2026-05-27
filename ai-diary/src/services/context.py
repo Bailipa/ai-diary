@@ -9,9 +9,9 @@ from datetime import datetime
 class ContextService:
     """Gathers goals, countdowns, summaries, and memories for PromptEngine."""
 
-    def __init__(self, goal_manager, countdown_manager, storage, memory_service=None):
-        self.goal_manager = goal_manager
-        self.countdown_manager = countdown_manager
+    def __init__(self, goal_service, countdown_service, storage, memory_service=None):
+        self.goal_service = goal_service
+        self.countdown_service = countdown_service
         self.storage = storage
         self.memory_service = memory_service
 
@@ -23,11 +23,11 @@ class ContextService:
         timeslots = []
 
         try:
-            active_goals = await self.goal_manager.get_active_goals_for_ai()
+            active_goals = await self.goal_service.get_active_goals_for_ai()
         except Exception:
             pass
         try:
-            upcoming = await self.countdown_manager.list_upcoming()
+            upcoming = await self.countdown_service.list_upcoming()
         except Exception:
             pass
         try:

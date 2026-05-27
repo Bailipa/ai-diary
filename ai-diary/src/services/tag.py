@@ -1,9 +1,9 @@
-"""标签管理器"""
+"""Tag service — tag CRUD."""
 from typing import List
 
 
-class TagManager:
-    """标签管理器"""
+class TagService:
+    """标签服务"""
 
     def __init__(self, storage):
         self.storage = storage

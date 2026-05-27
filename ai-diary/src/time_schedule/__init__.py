@@ -44,13 +44,13 @@ class TimeScheduleManager:
                 activity = activity[:max_len - 2] + ".."
 
             if is_last:
-                lines.append(f"{s['start_time']} {activity}")
+                lines.append(f"{s['start_time']} {activity} → {s['end_time']}")
             else:
                 dur = _time_diff_min(s["start_time"], s["end_time"])
                 lines.append(f"{s['start_time']} {activity} ({dur}m)")
             prev_end = s["end_time"]
 
-        return "\n".join(lines[:15])
+        return "\n".join(lines[-15:])
 
 
 def _time_diff(a: str, b: str) -> float:

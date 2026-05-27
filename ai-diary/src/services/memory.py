@@ -20,7 +20,7 @@ class MemoryService:
         self._memory = None
         self._ready = False
 
-    async def _probe_embedder(self, base_url: str, api_key: str) -> bool:
+    async def _probe_embedder(self, base_url: str, api_key: str, model: str = "text-embedding-3-small") -> bool:
         """Test if the embeddings endpoint is reachable."""
         try:
             url = base_url.rstrip("/") + "/embeddings"
@@ -31,7 +31,7 @@ class MemoryService:
                         "Authorization": f"Bearer {api_key}",
                         "Content-Type": "application/json",
                     },
-                    json={"model": "text-embedding-3-small", "input": "test"},
+                    json={"model": model, "input": "test"},
                     timeout=httpx.Timeout(10.0, connect=5.0),
                 )
                 if resp.status_code == 404:
@@ -51,19 +51,19 @@ class MemoryService:
             return
 
         p = providers[0]
-        api_key = p.get("api_key", "")
-        base_url = p.get("base_url", "https://api.openai.com/v1")
-        model = p.get("model", "gpt-4o-mini")
+        api_key = p.api_key if hasattr(p, "api_key") else p.get("api_key", "")
+        base_url = (p.base_url if hasattr(p, "base_url") else p.get("base_url", "")) or "https://api.openai.com/v1"
+        model = (p.model if hasattr(p, "model") else p.get("model", "")) or "gpt-4o-mini"
 
         qdrant_path = self._data_dir / "qdrant"
         qdrant_path.mkdir(parents=True, exist_ok=True)
 
-        embedder_available = await self._probe_embedder(base_url, api_key)
+        embedder_available = await self._probe_embedder(base_url, api_key, model)
         if not embedder_available:
             logger.warning(
                 "Memory service disabled: current provider (%s) doesn't support embeddings. "
                 "Mem0 memory will not be available.",
-                p.get("name", "unknown"),
+                (p.name if hasattr(p, "name") else p.get("name", "unknown")),
             )
             self._ready = False
             return

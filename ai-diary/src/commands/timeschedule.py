@@ -15,7 +15,7 @@ class TimeScheduleCommand(Command):
             "type": "function",
             "function": {
                 "name": "upsert_timeslot",
-                "description": "添加或更新一个时间块。用户说在某个时间段做了什么时调用，如'刚才在考试'。start_time/end_time 根据当前时间和用户描述推算为 HH:MM 格式。",
+                "description": "记录活动时间段。用户提到活动时调用。start_time=上一活动end_time或当前时间，end_time=当前时间。同start_time自动覆盖更新。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -93,11 +93,11 @@ class TimeScheduleCommand(Command):
         return CommandResult.ok("暂无今日时间记录。使用 /time add HH:MM HH:MM 活动 添加。")
 
     async def execute_tool(self, arguments: dict, ctx: CommandContext) -> dict:
-        start_time = arguments.get("start_time", "").strip()
-        end_time = arguments.get("end_time", "").strip()
+        start_time = str(arguments.get("start_time", "")).strip()
+        end_time = str(arguments.get("end_time", "")).strip()
 
         if "activity" in arguments:
-            activity = arguments.get("activity", "").strip()
+            activity = str(arguments.get("activity", "")).strip()
             if not start_time or not end_time or not activity:
                 return {"ok": False, "error": "缺少时间或活动信息"}
             try:

@@ -1,10 +1,10 @@
-"""目标管理器"""
+"""Goal service — goal CRUD and progress tracking."""
 from typing import List, Optional
 from datetime import date, datetime
 
 
-class GoalManager:
-    """目标管理器"""
+class GoalService:
+    """目标服务"""
 
     def __init__(self, storage):
         self.storage = storage
@@ -28,7 +28,6 @@ class GoalManager:
         await self.storage.update_goal_progress(goal_id, progress)
 
     async def update_progress_by_title(self, title: str, progress: int) -> bool:
-        """按标题查找并更新目标进度。返回 True 表示成功。"""
         goal = await self.storage.get_goal_by_title(title)
         if not goal:
             return False
@@ -36,7 +35,6 @@ class GoalManager:
         return True
 
     async def delete_goal(self, title: str) -> bool:
-        """删除匹配标题的目标。返回是否成功删除。"""
         return await self.storage.delete_goal_by_title(title)
 
     async def get_active_goals_for_ai(self) -> List[dict]:
